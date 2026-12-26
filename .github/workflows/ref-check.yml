@@ -18,3 +18,10 @@ jobs:
         run: ./ref-check --root fixtures/nested-package
       - name: Nested package corpus fails when checked as its own root
         run: "! ./ref-check --root fixtures/nested-package/packages/mod"
+      - name: Git-ignored files are not scanned
+        run: |
+          mkdir -p .local/vendored
+          echo "# @""ref LLP 9999" > .local/vendored/main.py
+          ! ./ref-check
+          echo .local/ >> .git/info/exclude
+          ./ref-check

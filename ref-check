@@ -24,11 +24,13 @@ deliberately not gated — that is interactive work for llp-maintain.
 Directories containing their own llp/ are separate corpus roots and are
 skipped; check them with --root. llp/reviews/, the overlay directories,
 and the bodies of Tombstoned documents are exempt from ref validation.
+Inside a git work tree, files that git ignores are not scanned for refs.
 """
 
 import argparse
 import os
 import re
+import subprocess
 import sys
 
 SKIP_DIRS = {".git", ".hg", "node_modules", "__pycache__", ".venv", "venv",
@@ -83,6 +85,23 @@ def read_text(path):
             return f.read()
     except (UnicodeDecodeError, OSError):
         return None
+
+
+def git_ignored(root):
+    """Absolute paths git ignores under root (a wholly ignored directory once,
+    as itself); empty when root is not in a git work tree or git is missing.
+    A root that is itself ignored was asked for by name, so it is scanned."""
+    def git(*args):
+        return subprocess.run(["git", "-C", root, *args], capture_output=True)
+    try:
+        if git("check-ignore", "-q", ".").returncode != 1:
+            return set()
+        run = git("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
+    except OSError:
+        return set()
+    if run.returncode != 0:
+        return set()
+    return {os.path.normpath(os.path.join(root, os.fsdecode(p))) for p in run.stdout.split(b"\0") if p}
 
 
 def md_headings(text):
@@ -239,10 +258,12 @@ def check(root):
 
     # --- refs: scan the tree ---
     n_files = n_refs = 0
+    ignored = git_ignored(root)
     exempt = tuple(os.path.join("llp", d) for d in NON_DOC_DIRS)
     tombstoned = {os.path.join(root, r) for n, r in docs.items() if statuses.get(n) == "tombstoned"}
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames
+                       if d not in SKIP_DIRS and os.path.join(dirpath, d) not in ignored]
         if dirpath != root and "llp" in dirnames:
             # a nested llp/ marks a separate corpus root (fixture, vendored
             # project): its refs resolve against its own tree, not this one
@@ -251,7 +272,7 @@ def check(root):
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, root)
-            if rel.startswith(exempt) or os.path.basename(rel) == "ref-check" or full in tombstoned:
+            if rel.startswith(exempt) or os.path.basename(rel) == "ref-check" or full in tombstoned or full in ignored:
                 continue
             text = read_text(full)
             if text is None:
